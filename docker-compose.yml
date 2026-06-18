@@ -1,0 +1,78 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: atved
+      POSTGRES_PASSWORD: atved_password
+      POSTGRES_DB: atved_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U atved"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redisdata:/data
+
+  kafka:
+    image: bitnami/kafka:3.4
+    environment:
+      - KAFKA_ENABLE_KRAFT=yes
+      - KAFKA_CFG_PROCESS_ROLES=broker,controller
+      - KAFKA_CFG_CONTROLLER_LISTENER_NAMES=CONTROLLER
+      - KAFKA_CFG_LISTENERS=PLAINTEXT://:9092,CONTROLLER://:9093
+      - KAFKA_CFG_LISTENER_SECURITY_PROTOCOL_MAP=CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      - KAFKA_CFG_ADVERTISED_LISTENERS=PLAINTEXT://kafka:9092
+      - KAFKA_BROKER_ID=1
+      - KAFKA_CFG_CONTROLLER_QUORUM_VOTERS=1@kafka:9093
+      - ALLOW_PLAINTEXT_LISTENER=yes
+    ports:
+      - "9092:9092"
+
+  api:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      - ATVED_DB_URL=postgresql+asyncpg://atved:atved_password@db:5432/atved_db
+      - ATVED_REDIS_URL=redis://redis:6379/0
+      - ATVED_KAFKA_BROKERS=kafka:9092
+      - ATVED_ENCRYPTION_KEY=v1EwS0g/T8wWp/m6y7Q+bK8bU6tWqQ== # Demo key ONLY
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  inference_worker:
+    build: .
+    command: ["python", "-m", "atved.cli", "run-worker"]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    environment:
+      - ATVED_DB_URL=postgresql+asyncpg://atved:atved_password@db:5432/atved_db
+      - ATVED_REDIS_URL=redis://redis:6379/0
+      - ATVED_KAFKA_BROKERS=kafka:9092
+      - ATVED_ENCRYPTION_KEY=v1EwS0g/T8wWp/m6y7Q+bK8bU6tWqQ== # Demo key ONLY
+    depends_on:
+      - kafka
+      - db
+
+volumes:
+  pgdata:
+  redisdata:
